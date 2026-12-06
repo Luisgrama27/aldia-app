@@ -1,6 +1,6 @@
 // Service worker de Al Día: guarda solo archivos propios de la app para poder abrirla sin conexión.
 // No guarda respuestas de otros sitios (Firebase, Open Food Facts, EmailJS...) ni datos de cuentas.
-const CACHE_NAME = 'aldia-v3';
+const CACHE_NAME = 'aldia-v4';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -48,5 +48,33 @@ self.addEventListener('fetch', event => {
         return res;
       })
       .catch(() => caches.match(req).then(r => r || caches.match('/')))
+  );
+});
+
+// Avisos (notificaciones push): el servidor envía el título y el texto en "data"
+self.addEventListener('push', event => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch (e) { d = {}; }
+  const n = d.notification || {};
+  const data = d.data || {};
+  const title = n.title || data.title || 'Al Día';
+  const body = n.body || data.body || 'Tienes productos por revisar.';
+  event.waitUntil(self.registration.showNotification(title, {
+    body,
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: 'aldia-diario',
+    data: { url: data.url || '/' },
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const destino = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(lista => {
+      for (const c of lista) { if ('focus' in c) return c.focus(); }
+      return self.clients.openWindow(destino);
+    })
   );
 });

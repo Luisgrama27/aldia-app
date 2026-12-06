@@ -13,6 +13,7 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
+export { app };
 
 // App Check: demuestra a Firebase que las peticiones vienen de la app real y no de un script ajeno.
 // La clave del sitio de reCAPTCHA Enterprise es pública.
