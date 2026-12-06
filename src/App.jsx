@@ -3,6 +3,7 @@ import { auth, db, limpiarDatosLocales } from "./firebase";
 import LegalVista, { SOPORTE_EMAIL } from "./Legal";
 import { ArtCat } from "./ilustraciones";
 import { useHogar, HogarVista } from "./Hogar";
+import { estadoPush, activarPush, desactivarPush } from "./notificaciones";
 import { onAuthStateChanged, signOut, updateProfile, sendPasswordResetEmail, deleteUser, reauthenticateWithCredential, reauthenticateWithPopup, EmailAuthProvider, GoogleAuthProvider, FacebookAuthProvider, OAuthProvider } from "firebase/auth";
 import { collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, where, writeBatch, getDocs, limit, setDoc, Timestamp } from "firebase/firestore";
 import emailjs from "@emailjs/browser";
@@ -22,12 +23,16 @@ const APP_VERSION = "1.0.0";
 // Cambia estos datos por los reales de tu soporte (el WhatsApp va con código de país, sin + ni espacios: 573001234567)
 const SOPORTE_WHATSAPP = "";
 
-// Tema: "auto" sigue al teléfono; "claro" y "oscuro" lo fuerzan
+// Tema: "auto" sigue al teléfono; "claro" y "oscuro" lo fuerzan. "Aurora" es el modo oscuro con fondo y tarjetas de cristal
+// (se guarda como tema oscuro más un estilo aparte, así la pantalla de carga ya sale oscura).
 const TEMA_KEY = "tema_app";
-function aplicarTema(t){
+const ESTILO_KEY = "estilo_app";
+function aplicarTema(t,estilo){
   const el = document.documentElement;
   if(t==='claro'||t==='oscuro') el.dataset.tema = t;
   else delete el.dataset.tema;
+  if(t==='oscuro'&&estilo==='aurora') el.dataset.estilo = 'aurora';
+  else delete el.dataset.estilo;
   // La barra superior del teléfono usa theme-color: se ajusta al tema elegido (en "auto" vuelve a seguir al teléfono)
   try{
     document.querySelectorAll('meta[name="theme-color"]').forEach(m=>{
@@ -35,7 +40,7 @@ function aplicarTema(t){
     });
     if(t==='claro'||t==='oscuro'){
       const m=document.createElement('meta');
-      m.name='theme-color'; m.content=t==='oscuro'?'#0e0f11':'#f4f5f6'; m.dataset.fijo='1';
+      m.name='theme-color'; m.content=t==='oscuro'?(estilo==='aurora'?'#0b1210':'#0e0f11'):'#f4f5f6'; m.dataset.fijo='1';
       document.head.appendChild(m);
       document.querySelectorAll('meta[name="theme-color"]:not([data-fijo])').forEach(x=>x.setAttribute('media','not all'));
     }else{
@@ -45,7 +50,7 @@ function aplicarTema(t){
     }
   }catch(e){}
 }
-try{ aplicarTema(localStorage.getItem(TEMA_KEY)||'auto'); }catch(e){}
+try{ aplicarTema(localStorage.getItem(TEMA_KEY)||'auto',localStorage.getItem(ESTILO_KEY)); }catch(e){}
 
 const CATS = [
   'Lácteos','Carnes','Pescados y mariscos','Frutas y verduras','Granos y cereales',
@@ -327,12 +332,29 @@ function PerfilVista({usuario,nombre,iniciales,foto,fotoPropia,onNombre}){
   );
 }
 
-function PrefsVista({prefs,onPrefs,onAplicar,numActivos,verificado}){
+function PrefsVista({prefs,onPrefs,onAplicar,numActivos,verificado,usuario}){
   const [abierto,setAbierto]=useState(false);
-  const [tema,setTema]=useState(()=>{try{return localStorage.getItem(TEMA_KEY)||'auto';}catch(e){return 'auto';}});
-  const cambiarTema=(t)=>{
+  const [push,setPush]=useState('cargando');
+  const [pushMsg,setPushMsg]=useState('');
+  const [pushOcupado,setPushOcupado]=useState(false);
+  useEffect(()=>{let vivo=true;estadoPush(usuario.uid).then(e=>{if(vivo)setPush(e);});return()=>{vivo=false;};},[usuario.uid]);
+  const alternarPush=async()=>{
+    setPushMsg('');setPushOcupado(true);
+    try{
+      if(push==='activo')setPush(await desactivarPush(usuario.uid));
+      else{
+        const r=await activarPush(usuario.uid,usuario.displayName||(usuario.email||'').split('@')[0]);
+        setPush(r);
+        if(r==='bloqueado')setPushMsg('Los avisos están bloqueados para este sitio. Actívalos en los ajustes del navegador y vuelve a intentarlo.');
+      }
+    }catch(e){console.error(e);setPushMsg('No se pudieron activar los avisos. Revisa tu conexión e inténtalo de nuevo.');}
+    finally{setPushOcupado(false);}
+  };
+  const [tema,setTema]=useState(()=>{try{const t=localStorage.getItem(TEMA_KEY)||'auto';return t==='oscuro'&&localStorage.getItem(ESTILO_KEY)==='aurora'?'aurora':t;}catch(e){return 'auto';}});
+  const cambiarTema=(id)=>{
+    const t=id==='aurora'?'oscuro':id;
     const oscuroAntes=document.documentElement.dataset.tema==='oscuro'||(!document.documentElement.dataset.tema&&window.matchMedia('(prefers-color-scheme: dark)').matches);
-    setTema(t);aplicarTema(t);try{localStorage.setItem(TEMA_KEY,t);}catch(e){}
+    setTema(id);aplicarTema(t,id==='aurora'?'aurora':null);try{localStorage.setItem(TEMA_KEY,t);if(id==='aurora')localStorage.setItem(ESTILO_KEY,'aurora');else localStorage.removeItem(ESTILO_KEY);}catch(e){}
     const oscuroDespues=t==='oscuro'||(t==='auto'&&window.matchMedia('(prefers-color-scheme: dark)').matches);
     // En la app instalada (iPhone) la barra superior solo se repinta al volver a cargar: se recarga si cambió claro/oscuro
     const instalada=window.navigator.standalone===true||window.matchMedia('(display-mode: standalone)').matches;
@@ -372,16 +394,24 @@ function PrefsVista({prefs,onPrefs,onAplicar,numActivos,verificado}){
           <span>Resumen por correo</span>
           <button className="ad-toggle" role="switch" aria-checked={prefs.correo} aria-label="Resumen por correo" onClick={()=>onPrefs({correo:!prefs.correo})}/>
         </div>
+        {push!=='cargando'&&(
+          <div className="ad-row">
+            <span>Avisos en este dispositivo</span>
+            <button className="ad-toggle" role="switch" aria-checked={push==='activo'} aria-label="Avisos en este dispositivo" disabled={push==='no-soportado'||pushOcupado} onClick={alternarPush}/>
+          </div>
+        )}
+        {push==='no-soportado'&&<p className="ad-muted" style={{padding:'0 2px 8px',lineHeight:1.5}}>Este navegador no admite avisos. En iPhone, instala Al Día en la pantalla de inicio (Compartir, Agregar a inicio) y vuelve a entrar.</p>}
+        {pushMsg&&<p className="ad-muted" style={{padding:'0 2px 8px',lineHeight:1.5}} role="alert">{pushMsg}</p>}
         {prefs.correo&&verificado===false&&<p className="ad-muted" style={{padding:'0 2px 8px',lineHeight:1.5}}>Para recibir el resumen, verifica tu correo con el enlace que te enviamos al registrarte.</p>}
       </div>
-      <p className="ad-muted" style={{marginBottom:16,lineHeight:1.5}}>Cada categoría tiene sus días de alerta sugeridos: la carne avisa más cerca de la fecha y los enlatados con más tiempo. Se aplican a los productos nuevos. Si activas el resumen por correo, te enviamos la lista una vez al día al abrir la app con productos vencidos o por vencer.</p>
+      <p className="ad-muted" style={{marginBottom:16,lineHeight:1.5}}>Cada categoría tiene sus días de alerta sugeridos: la carne avisa más cerca de la fecha y los enlatados con más tiempo. Se aplican a los productos nuevos. Si activas el resumen por correo, te enviamos la lista una vez al día al abrir la app con productos vencidos o por vencer. Con los avisos del dispositivo recibes un resumen cada día a las 8:00 a. m., aunque la app esté cerrada.</p>
       <h3 className="ad-section" style={{margin:'4px 0 8px'}}>Apariencia</h3>
       <div className="ad-chips">
-        {[['auto','Automático'],['claro','Claro'],['oscuro','Oscuro']].map(([id,lbl])=>(
+        {[['auto','Automático'],['claro','Claro'],['oscuro','Oscuro'],['aurora','Aurora']].map(([id,lbl])=>(
           <button key={id} className="ad-chip" aria-pressed={tema===id} onClick={()=>cambiarTema(id)}>{lbl}</button>
         ))}
       </div>
-      <p className="ad-muted" style={{marginTop:10}}>Automático usa el modo claro u oscuro de tu teléfono.</p>
+      <p className="ad-muted" style={{marginTop:10,lineHeight:1.5}}>Automático usa el modo claro u oscuro de tu teléfono. Aurora es un modo oscuro con fondo y tarjetas de cristal.</p>
     </>
   );
 }
@@ -510,6 +540,7 @@ function EliminarCuentaVista({usuario}){
         snap.docs.slice(i,i+400).forEach(d=>batch.delete(d.ref));
         await batch.commit();
       }
+      try{await deleteDoc(doc(db,'push',usuario.uid));}catch(e){console.error(e);}
       try{await deleteDoc(doc(db,'hogares',usuario.uid));}catch(e){console.error(e);}
       try{await deleteDoc(doc(db,'perfiles',usuario.uid));}catch(e){console.error(e);}
       // 3) Borrar la cuenta de acceso
@@ -632,7 +663,7 @@ function CuentaSheet({saludo,usuario,nombre,iniciales,foto,fotoPropia,prefs,onPr
         )}
         {vista==='hogar'&&<HogarVista usuario={usuario} h={hogarCtx} productos={productos}/>}
         {vista==='perfil'&&<PerfilVista usuario={usuario} nombre={nombre} iniciales={iniciales} foto={foto} fotoPropia={fotoPropia} onNombre={onNombre}/>}
-        {vista==='prefs'&&<PrefsVista prefs={prefs} onPrefs={onPrefs} onAplicar={onAplicarAlertas} numActivos={numActivos} verificado={usuario.emailVerified}/>}
+        {vista==='prefs'&&<PrefsVista prefs={prefs} onPrefs={onPrefs} onAplicar={onAplicarAlertas} numActivos={numActivos} verificado={usuario.emailVerified} usuario={usuario}/>}
         {vista==='faq'&&<FaqVista/>}
         {vista==='contacto'&&<ContactoVista usuario={usuario}/>}
         {vista==='legal'&&<LegalVista/>}
